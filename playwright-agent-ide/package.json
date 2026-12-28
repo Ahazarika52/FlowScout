@@ -2,8 +2,11 @@
   "name": "playwright-agent-ide",
   "version": "1.0.0",
   "main": "index.js",
-  "scripts": {},
-  "keywords": [],
+  "scripts": {
+  "test": "playwright test",
+"test:ci": "playwright test --project=chromium"
+},
+"keywords": [],
   "author": "",
   "license": "ISC",
   "description": "",
