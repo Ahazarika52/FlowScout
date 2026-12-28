@@ -1,0 +1,74 @@
+name: Playwright Agent CI and Package
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playwright-agent-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Chromium smoke suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: playwright-agent-ide
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: playwright-agent-ide/package-lock.json
+
+      - name: Install project dependencies
+        run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run CI-safe tests
+        run: npm run test:ci
+        env:
+          PLAYWRIGHT_HTML_OPEN: never
+
+      - name: Upload Playwright diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results-${{ github.run_id }}
+          path: |
+            playwright-agent-ide/playwright-report/
+            playwright-agent-ide/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  package-agent:
+    name: Build downloadable agent package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Create agent zip
+        run: zip -r playwright-agent-ide.zip AGENTS.md README.md .gitignore playwright-agent
+
+      - name: Upload agent package
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-agent-${{ github.sha }}
+          path: playwright-agent-ide.zip
+          if-no-files-found: error
+          retention-days: 30

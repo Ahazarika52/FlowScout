@@ -1,7 +1,4 @@
-
-# FlowScout agent instructions
-
-## Playwright website testing agent
+# Playwright website testing agent
 
 Use the local Playwright website testing workflow in [`playwright-agent/AGENT.md`](playwright-agent/AGENT.md) whenever the task is to inspect a website, plan browser tests, write Playwright tests, or debug them. It uses the `playwright-cli` command for live browser discovery and the project's existing Playwright Test setup for executable tests.
 

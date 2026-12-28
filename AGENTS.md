@@ -2,7 +2,7 @@
 
 ## Playwright website testing agent
 
-Use the local Playwright website testing workflow in [`playwright-agent/AGENT.md`](playwright-agent/AGENT.md) whenever the task is to inspect a website, plan browser tests, write Playwright tests, or debug them. It uses the `playwright-cli` command for live browser discovery and the project's existing Playwright Test setup for executable tests.
+Use the local Playwright testing workflow in [`playwright-agent/AGENT.md`](playwright-agent/AGENT.md) whenever the task is to inspect a website, plan browser or API tests, write Playwright tests, or debug them. It uses `playwright-cli` for live browser discovery and the project's existing Playwright Test setup for executable tests.
 
 Read the relevant skill under `playwright-agent/skills/` before doing that part of the work. For Page Object Model requests or page abstraction work, use `pom-design`. When asked to repair failing tests, use `self-healing-tests`. The official CLI reference skill is vendored in the same directory so the workflow remains available without a global agent-skill install.
 
