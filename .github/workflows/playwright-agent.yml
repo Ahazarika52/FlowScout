@@ -1,74 +1,198 @@
 name: Playwright Agent CI and Package
-
+ 
+# Stages: lint -> tests (2 shards in parallel) -> one merged report -> gate -> package (CD, main only)
+ 
 on:
   push:
     branches: [main, master]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
-
+ 
 permissions:
-  contents: read
-
+  contents: read                   # least privilege for every job
+ 
 concurrency:
   group: playwright-agent-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+  # Cancel older runs only on PRs, so a packaging run on main is never cut off halfway
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+ 
+env:
+  APP_DIR: playwright-agent-ide
+  PLAYWRIGHT_HTML_OPEN: never
+ 
 jobs:
-  test:
-    name: Chromium smoke suite
+  # ---------- Stage 1: catch typos before any browser starts ----------
+  lint:
+    name: Lint workflows
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: playwright-agent-ide
+    timeout-minutes: 5
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@v7
+ 
+      - name: Run actionlint
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint -color
+ 
+  # ---------- Stage 2: the test suite, split across 2 machines ----------
+  test:
+    name: Chromium tests (shard ${{ matrix.shardIndex }}/${{ matrix.shardTotal }})
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false             # let every shard finish so you see all failures
+      matrix:
+        shardIndex: [1, 2]
+        shardTotal: [2]
+    defaults:
+      run:
+        working-directory: ${{ env.APP_DIR }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+ 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: playwright-agent-ide/package-lock.json
-
+ 
       - name: Install project dependencies
         run: npm ci
-
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-
-      - name: Run CI-safe tests
-        run: npm run test:ci
-        env:
-          PLAYWRIGHT_HTML_OPEN: never
-
-      - name: Upload Playwright diagnostics
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+ 
+      - name: Get Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+ 
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v6
         with:
-          name: playwright-results-${{ github.run_id }}
-          path: |
-            playwright-agent-ide/playwright-report/
-            playwright-agent-ide/test-results/
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+ 
+      - name: Install Chromium (cache miss)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+ 
+      - name: Install system deps only (cache hit)
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+ 
+      - name: Run CI-safe tests (this shard)
+        # Extra args after -- are passed through to `playwright test`
+        run: npm run test:ci -- --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }} --reporter=blob
+ 
+      - name: Upload blob report for merging
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: blob-report-${{ matrix.shardIndex }}
+          path: ${{ env.APP_DIR }}/blob-report/
           if-no-files-found: ignore
-          retention-days: 14
-
-  package-agent:
-    name: Build downloadable agent package
+          retention-days: 1
+ 
+      - name: Upload traces, screenshots, videos (failures only)
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-shard-${{ matrix.shardIndex }}-attempt-${{ github.run_attempt }}
+          path: ${{ env.APP_DIR }}/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+ 
+  # ---------- Stage 3: one HTML report from all shards ----------
+  merge-report:
+    name: Merge test report
+    needs: test
+    if: ${{ !cancelled() }}        # merge even when tests failed, so the evidence always exists
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ${{ env.APP_DIR }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@v7
+ 
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: playwright-agent-ide/package-lock.json
+ 
+      - name: Install project dependencies
+        run: npm ci
+ 
+      - name: Download shard reports
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ env.APP_DIR }}/all-blob-reports
+          pattern: blob-report-*
+          merge-multiple: true
+ 
+      - name: Merge into one HTML report
+        run: npx playwright merge-reports --reporter html ./all-blob-reports
+ 
+      - name: Upload merged report
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ env.APP_DIR }}/playwright-report/
+          retention-days: 14
+ 
+      - name: Job summary
+        run: |
+          {
+            echo "## Playwright Agent CI"
+            echo "- Commit: \`${GITHUB_SHA::7}\` (${{ github.event_name }})"
+            echo "- Test result: **${{ needs.test.result }}**"
+            echo "- Download the **playwright-report** artifact and open index.html"
+          } >> "$GITHUB_STEP_SUMMARY"
+ 
+  # ---------- Stage 4: the one required check for branch protection ----------
+  gate:
+    name: Gate
+    needs: [lint, test]
+    if: ${{ always() }}            # report red instead of "skipped" when an earlier job fails
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All required jobs passed?
+        run: |
+          echo "lint=${{ needs.lint.result }} test=${{ needs.test.result }}"
+          [ "${{ needs.lint.result }}" = "success" ] && [ "${{ needs.test.result }}" = "success" ]
+ 
+  # ---------- Stage 5 (CD): package only after the gate is green ----------
+  package-agent:
+    name: Build downloadable agent package
+    needs: gate
+    # Only package on pushes to main/master and manual runs, not on PRs
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+ 
       - name: Create agent zip
-        run: zip -r playwright-agent-ide.zip AGENTS.md README.md .gitignore playwright-agent
-
+        run: |
+          # Fail loudly if anything we want to package is missing
+          for f in AGENTS.md README.md .gitignore playwright-agent; do
+            [ -e "$f" ] || { echo "::error::Missing file or folder: $f"; exit 1; }
+          done
+          zip -r playwright-agent-ide.zip AGENTS.md README.md .gitignore playwright-agent
+ 
       - name: Upload agent package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-agent-${{ github.sha }}
           path: playwright-agent-ide.zip
           if-no-files-found: error
           retention-days: 30
+ 
