@@ -12,7 +12,8 @@ permissions:
 
 concurrency:
   group: playwright-agent-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel older runs only on PRs, so a packaging run on main is never cut off halfway
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -45,10 +46,11 @@ jobs:
           PLAYWRIGHT_HTML_OPEN: never
 
       - name: Upload Playwright diagnostics
-        if: ${{ always() }}
+        # Runs whether tests passed or failed, but not on cancelled runs
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-results-${{ github.run_id }}
+          name: playwright-results-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
             playwright-agent-ide/playwright-report/
             playwright-agent-ide/test-results/
@@ -57,13 +59,23 @@ jobs:
 
   package-agent:
     name: Build downloadable agent package
+    # Only package after the tests pass
+    needs: test
+    # Only package on pushes to main/master and manual runs, not on PRs
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
       - name: Create agent zip
-        run: zip -r playwright-agent-ide.zip AGENTS.md README.md .gitignore playwright-agent
+        run: |
+          # Fail loudly if anything we want to package is missing
+          for f in AGENTS.md README.md .gitignore playwright-agent; do
+            [ -e "$f" ] || { echo "::error::Missing file or folder: $f"; exit 1; }
+          done
+          zip -r playwright-agent-ide.zip AGENTS.md README.md .gitignore playwright-agent
 
       - name: Upload agent package
         uses: actions/upload-artifact@v4
